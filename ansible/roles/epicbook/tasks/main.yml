@@ -1,0 +1,117 @@
+---
+# ---------- Node.js ----------
+- name: Add the Node.js package source
+  ansible.builtin.shell: |
+    set -o pipefail
+    curl -fsSL https://deb.nodesource.com/setup_{{ node_major }}.x | bash -
+  args:
+    executable: /bin/bash
+    creates: /usr/bin/node
+
+- name: Install Node.js
+  ansible.builtin.apt:
+    name: nodejs
+    state: present
+
+# ---------- The app code ----------
+- name: Ensure application destination directory exists
+  ansible.builtin.file:
+    path: "{{ app_dest }}"
+    state: directory
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0755"
+
+- name: Clone the EpicBook repository
+  ansible.builtin.git:
+    repo: "{{ app_repo }}"
+    dest: "{{ app_dest }}"
+    version: main
+    force: true
+  become: true
+  become_user: "{{ app_user }}"
+
+- name: Install Node.js dependencies
+  community.general.npm:
+    path: "{{ app_dest }}"
+    state: present
+  become: true
+  become_user: "{{ app_user }}"
+
+- name: Deploy environment configuration for database connection
+  ansible.builtin.template:
+    src: .env.j2
+    dest: "{{ app_dest }}/.env"
+    owner: "{{ app_user }}"
+    group: "{{ app_user }}"
+    mode: "0600"
+
+# ---------- Database ----------
+- name: Check whether the database schema has already been imported
+  ansible.builtin.command: >
+    mysql -h {{ db_host }} -u {{ db_user }} {{ db_name }}
+    -e "SHOW TABLES;"
+  environment:
+    MYSQL_PWD: "{{ db_password }}"
+  register: epicbook_db_tables
+  changed_when: false
+
+- name: Import EpicBook SQL files into the managed database
+  ansible.builtin.shell: |
+    set -eo pipefail
+    for f in BuyTheBook_Schema.sql author_seed.sql books_seed.sql; do
+      sed -e 's/bookstore_db/{{ db_name }}/g' -e 's/bookstore/{{ db_name }}/g' "{{ app_dest }}/db/$f" \
+        | mysql -h {{ db_host }} -u {{ db_user }} {{ db_name }}
+    done
+  args:
+    executable: /bin/bash
+  environment:
+    MYSQL_PWD: "{{ db_password }}"
+  when: epicbook_db_tables.stdout == ""
+  changed_when: true
+
+# ---------- PM2 ----------
+- name: Install PM2 globally
+  community.general.npm:
+    name: pm2
+    global: true
+    state: present
+
+- name: Check if EpicBook is already running in PM2
+  ansible.builtin.command: pm2 describe {{ pm2_app_name }}
+  register: epicbook_pm2_describe
+  changed_when: false
+  failed_when: false
+  become: true
+  become_user: "{{ app_user }}"
+
+- name: Delete existing PM2 process to apply current environment
+  ansible.builtin.command: pm2 delete {{ pm2_app_name }}
+  when: epicbook_pm2_describe.rc == 0
+  changed_when: true
+  become: true
+  become_user: "{{ app_user }}"
+
+- name: Start EpicBook with PM2
+  ansible.builtin.command: pm2 start server.js --name {{ pm2_app_name }}
+  args:
+    chdir: "{{ app_dest }}"
+  environment:
+    PORT: "{{ app_port }}"
+    NODE_ENV: production
+    JAWSDB_URL: "mysql://{{ db_user }}:{{ db_password }}@{{ db_host }}:3306/{{ db_name }}"
+  changed_when: true
+  no_log: true
+  become: true
+  become_user: "{{ app_user }}"
+
+- name: Save the PM2 process list so it survives reboot
+  ansible.builtin.command: pm2 save
+  changed_when: false
+  become: true
+  become_user: "{{ app_user }}"
+
+- name: Make PM2 start again after a reboot
+  ansible.builtin.command: pm2 startup systemd -u {{ app_user }} --hp /home/{{ app_user }}
+  args:
+    creates: "/etc/systemd/system/pm2-{{ app_user }}.service"

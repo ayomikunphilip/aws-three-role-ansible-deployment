@@ -1,0 +1,17 @@
+---
+# Application
+app_repo: https://github.com/pravinmishraaws/theepicbook
+app_dest: /home/ubuntu/epicbook
+app_user: ubuntu
+app_port: 8080
+pm2_app_name: epicbook
+node_major: 20
+
+# Nginx
+server_name: 34.234.172.252
+
+# Managed MySQL database (values from terraform output)
+db_host: epicbook-db.c2hm8gckc61l.us-east-1.rds.amazonaws.com
+db_name: epicbook
+db_user: adminuser
+db_password: "{{ vault_db_password }}"

@@ -1,0 +1,11 @@
+# Terraform
+*.tfvars
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# Keys and secrets
+*.pem
+id_ed25519*
+.env
+ansible/group_vars/web/vault.yml
